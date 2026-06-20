@@ -1,0 +1,442 @@
+# Stock Analyzer - LLD
+
+## Dynamic Bhavcopy URL Generation Using Trade Date
+
+### Objective
+
+Remove the need to manually update the Bhavcopy URL in `application.properties` every day.
+
+Current implementation requires:
+
+```properties
+bhavcopy.url=https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_20260618_F_0000.csv.zip
+```
+
+and the date portion must be manually changed daily.
+
+The new implementation should dynamically generate the Bhavcopy URL using a trade date supplied through the API.
+
+---
+
+# Existing Flow
+
+Current:
+
+```text
+application.properties
+        ↓
+Fixed Bhavcopy URL
+        ↓
+Download ZIP
+        ↓
+Parse CSV
+        ↓
+Store Data
+```
+
+Problem:
+
+```text
+Every trading day requires updating
+the Bhavcopy URL manually.
+```
+
+---
+
+# New Flow
+
+```text
+API Request
+      ↓
+tradeDate
+      ↓
+Build Bhavcopy URL
+      ↓
+Download ZIP
+      ↓
+Parse CSV
+      ↓
+Store Data
+```
+
+---
+
+# Configuration Changes
+
+## Remove
+
+```properties
+bhavcopy.url=https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_20260618_F_0000.csv.zip
+```
+
+---
+
+## Add
+
+```properties
+bhavcopy.url-template=https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_%s_F_0000.csv.zip
+```
+
+Purpose:
+
+```text
+%s will be replaced with
+YYYYMMDD format date.
+```
+
+Example:
+
+```text
+20260618
+```
+
+Generated URL:
+
+```text
+https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_20260618_F_0000.csv.zip
+```
+
+---
+
+# Configuration Properties
+
+Add field:
+
+```java
+private String bhavcopyUrlTemplate;
+```
+
+Example:
+
+```java
+@ConfigurationProperties(prefix = "ingestion")
+public class IngestionProperties {
+
+    private String tempDir;
+
+    private String bhavcopyUrlTemplate;
+
+}
+```
+
+---
+
+# Controller Changes
+
+## Existing Endpoint
+
+Current endpoint should be replaced or extended.
+
+---
+
+## New Endpoint
+
+```http
+POST /api/v1/import/bhavcopy
+```
+
+Query Parameter:
+
+```http
+tradeDate=2026-06-18
+```
+
+Example:
+
+```http
+POST /api/v1/import/bhavcopy?tradeDate=2026-06-18
+```
+
+---
+
+# Controller Contract
+
+```java
+@PostMapping("/bhavcopy")
+public ImportResponse importBhavcopy(
+        @RequestParam LocalDate tradeDate) {
+
+    return bhavcopyImportService
+            .importBhavcopy(tradeDate);
+}
+```
+
+---
+
+# Service Changes
+
+## Existing
+
+Current implementation uses a fixed URL.
+
+---
+
+## New Method
+
+```java
+ImportResponse importBhavcopy(
+        LocalDate tradeDate
+);
+```
+
+---
+
+# URL Builder
+
+Create method:
+
+```java
+private String buildBhavcopyUrl(
+        LocalDate tradeDate
+)
+```
+
+Implementation:
+
+```java
+String formattedDate =
+        tradeDate.format(
+            DateTimeFormatter.BASIC_ISO_DATE
+        );
+
+return String.format(
+        bhavcopyUrlTemplate,
+        formattedDate
+);
+```
+
+---
+
+# Example
+
+Input:
+
+```text
+2026-06-18
+```
+
+Formatted:
+
+```text
+20260618
+```
+
+Generated URL:
+
+```text
+https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_20260618_F_0000.csv.zip
+```
+
+---
+
+# Service Flow
+
+```text
+Receive tradeDate
+      ↓
+Build URL
+      ↓
+Download ZIP
+      ↓
+Extract CSV
+      ↓
+Parse Rows
+      ↓
+Store Data
+      ↓
+Return Summary
+```
+
+---
+
+# Validation
+
+## Null Date
+
+If tradeDate is missing:
+
+```text
+400 Bad Request
+```
+
+Response:
+
+```json
+{
+  "message": "tradeDate is required"
+}
+```
+
+---
+
+## Invalid Date
+
+Example:
+
+```text
+2026-99-99
+```
+
+Response:
+
+```text
+400 Bad Request
+```
+
+---
+
+## URL Not Found
+
+Example:
+
+```text
+Bhavcopy not published yet
+```
+
+Response:
+
+```json
+{
+  "message": "Bhavcopy not available for trade date"
+}
+```
+
+HTTP Status:
+
+```text
+404
+```
+
+---
+
+# Logging
+
+Request:
+
+```text
+Bhavcopy Import Started
+Trade Date: 2026-06-18
+```
+
+URL:
+
+```text
+Generated Bhavcopy URL:
+https://...
+```
+
+Completion:
+
+```text
+Bhavcopy Import Completed
+
+Rows Processed: X
+
+Rows Inserted: Y
+
+Rows Updated: Z
+```
+
+---
+
+# Future Extension (Not Part Of This Phase)
+
+Add bulk import endpoint.
+
+Example:
+
+```http
+POST /api/v1/import/bhavcopy/range
+    ?from=2026-01-01
+    &to=2026-06-18
+```
+
+Flow:
+
+```text
+Generate URL for each date
+      ↓
+Download Bhavcopy
+      ↓
+Import Data
+      ↓
+Continue Until End Date
+```
+
+Purpose:
+
+```text
+Load historical data
+required for EMA calculations.
+```
+
+---
+
+# Acceptance Criteria
+
+## Scenario 1
+
+Request:
+
+```http
+POST /api/v1/import/bhavcopy?tradeDate=2026-06-18
+```
+
+System should:
+
+```text
+Generate URL
+Download ZIP
+Import Data
+Return Success Response
+```
+
+---
+
+## Scenario 2
+
+Request:
+
+```http
+POST /api/v1/import/bhavcopy?tradeDate=2026-06-19
+```
+
+System should:
+
+```text
+Generate URL using new date
+Import corresponding Bhavcopy
+```
+
+No code changes required.
+
+---
+
+## Scenario 3
+
+Request:
+
+```http
+POST /api/v1/import/bhavcopy?tradeDate=invalid
+```
+
+System should:
+
+```text
+Return 400 Bad Request
+```
+
+---
+
+# Out Of Scope
+
+Not included in this phase:
+
+```text
+Automatic trading-day detection
+Holiday calendar integration
+Range import
+Scheduler
+EMA calculations
+Scanner enhancements
+```

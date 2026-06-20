@@ -1,0 +1,523 @@
+# Stock Analyzer - Phase 3 LLD
+
+## EMA Filter Integration into Daily/Weekly Gainers Scanner
+
+### Objective
+
+Enhance existing Daily Gainers and Weekly Gainers scanners by introducing:
+
+1. EMA trend filter
+2. Volume filter
+3. Configurable filter enable/disable mechanism
+4. Configurable EMA periods
+
+The goal is to reduce noise and return only stocks that satisfy the swing trading strategy.
+
+---
+
+# Existing Functionality
+
+Current scanners:
+
+```http
+GET /api/v1/scanner/daily-gainers
+
+GET /api/v1/scanner/weekly-gainers
+```
+
+Current filter:
+
+```text
+Gain Percentage >= Configured Threshold
+```
+
+---
+
+# New Strategy Rules
+
+A stock should qualify only if:
+
+```text
+Gain Percentage >= Threshold
+```
+
+AND
+
+```text
+Volume >= Minimum Volume
+```
+
+AND
+
+```text
+EMA Fast > EMA Slow
+```
+
+Default values:
+
+```text
+EMA Fast = 9
+EMA Slow = 21
+```
+
+---
+
+# Configuration
+
+## application.properties
+
+```properties
+scanner.daily-gainer-threshold=8
+
+scanner.weekly-gainer-threshold=8
+
+scanner.min-volume=100000
+
+scanner.ema-fast-period=9
+scanner.ema-slow-period=21
+
+scanner.enable-gain-filter=true
+scanner.enable-volume-filter=true
+scanner.enable-ema-filter=true
+```
+
+---
+
+# Configuration Properties Class
+
+Create:
+
+```java
+ScannerProperties
+```
+
+Fields:
+
+```java
+BigDecimal dailyGainerThreshold;
+
+BigDecimal weeklyGainerThreshold;
+
+Long minVolume;
+
+Integer emaFastPeriod;
+
+Integer emaSlowPeriod;
+
+Boolean enableGainFilter;
+
+Boolean enableVolumeFilter;
+
+Boolean enableEmaFilter;
+```
+
+---
+
+# API Changes
+
+Existing endpoints remain unchanged:
+
+```http
+GET /api/v1/scanner/daily-gainers
+
+GET /api/v1/scanner/weekly-gainers
+```
+
+Add optional filter overrides.
+
+---
+
+## Daily Gainers
+
+```http
+GET /api/v1/scanner/daily-gainers
+```
+
+Optional parameters:
+
+```http
+GET /api/v1/scanner/daily-gainers
+    ?threshold=10
+    &volumeFilter=false
+    &emaFilter=false
+```
+
+---
+
+## Weekly Gainers
+
+```http
+GET /api/v1/scanner/weekly-gainers
+    ?threshold=12
+    &volumeFilter=false
+    &emaFilter=false
+```
+
+---
+
+# Filter Resolution Logic
+
+Priority:
+
+```text
+API Request Parameter
+        ↓
+Application Properties
+```
+
+Example:
+
+```properties
+scanner.enable-ema-filter=true
+```
+
+Request:
+
+```http
+GET /daily-gainers?emaFilter=false
+```
+
+Result:
+
+```text
+EMA filter disabled
+```
+
+for that request only.
+
+---
+
+# EMA Calculation
+
+Create package:
+
+```text
+indicator
+```
+
+Structure:
+
+```text
+indicator
+ ├── service
+ ├── model
+ └── util
+```
+
+---
+
+# Indicator Service
+
+Create:
+
+```java
+public interface IndicatorService {
+
+    BigDecimal calculateLatestEma(
+            List<BigDecimal> closes,
+            int period
+    );
+}
+```
+
+Implementation:
+
+```java
+IndicatorServiceImpl
+```
+
+---
+
+# EMA Formula
+
+Multiplier:
+
+```text
+2 / (period + 1)
+```
+
+Example:
+
+```text
+EMA9
+Multiplier = 2 / 10 = 0.2
+```
+
+Example:
+
+```text
+EMA21
+Multiplier = 2 / 22 = 0.0909
+```
+
+Formula:
+
+```text
+EMA(today)
+=
+Close(today) × Multiplier
++
+EMA(yesterday) × (1 - Multiplier)
+```
+
+---
+
+# Historical Data Requirement
+
+For EMA calculations:
+
+```text
+Minimum Data Required:
+```
+
+```text
+2 × EMA Slow Period
+```
+
+Example:
+
+```text
+EMA21
+```
+
+Requires:
+
+```text
+42+ candles
+```
+
+Recommended:
+
+```text
+50 candles
+```
+
+---
+
+# Repository Changes
+
+Create method:
+
+```java
+List<PriceHistoryEntity>
+findTop50BySymbolOrderByTradeDateDesc(
+        String symbol
+);
+```
+
+Purpose:
+
+```text
+Fetch latest 50 candles
+for EMA calculation
+```
+
+---
+
+# EMA Trend Filter
+
+Condition:
+
+```text
+EMA Fast > EMA Slow
+```
+
+Example:
+
+```text
+EMA9 = 145
+
+EMA21 = 140
+```
+
+Result:
+
+```text
+Bullish
+```
+
+---
+
+# Scanner Processing Flow
+
+For every candidate stock:
+
+```text
+Gain Filter
+      ↓
+Volume Filter
+      ↓
+EMA Filter
+      ↓
+Return Result
+```
+
+Detailed Flow:
+
+```text
+Get Candidate Stock
+      ↓
+Check Gain %
+      ↓
+Check Volume
+      ↓
+Load Last 50 Candles
+      ↓
+Calculate EMA9
+      ↓
+Calculate EMA21
+      ↓
+EMA9 > EMA21 ?
+      ↓
+Add To Response
+```
+
+---
+
+# Response Changes
+
+Existing:
+
+```json
+{
+  "symbol": "RELIANCE",
+  "currentClose": 1450,
+  "referenceClose": 1320,
+  "gainPercent": 9.84
+}
+```
+
+New Response:
+
+```json
+{
+  "symbol": "RELIANCE",
+  "currentClose": 1450,
+  "referenceClose": 1320,
+  "gainPercent": 9.84,
+  "volume": 2450000,
+  "emaFast": 1442,
+  "emaSlow": 1418
+}
+```
+
+---
+
+# Logging
+
+Daily Scanner:
+
+```text
+Daily Gainers Scan Started
+
+Threshold Used
+
+Volume Filter Enabled
+
+EMA Filter Enabled
+
+Rows Returned
+
+Daily Gainers Scan Completed
+```
+
+Weekly Scanner:
+
+```text
+Weekly Gainers Scan Started
+
+Threshold Used
+
+Volume Filter Enabled
+
+EMA Filter Enabled
+
+Rows Returned
+
+Weekly Gainers Scan Completed
+```
+
+---
+
+# Acceptance Criteria
+
+## Daily Gainers
+
+Given:
+
+```http
+GET /api/v1/scanner/daily-gainers
+```
+
+System should:
+
+```text
+Apply Gain Filter
+Apply Volume Filter
+Apply EMA Filter
+Return Matching Stocks
+```
+
+---
+
+## Daily Gainers With EMA Disabled
+
+Given:
+
+```http
+GET /api/v1/scanner/daily-gainers?emaFilter=false
+```
+
+System should:
+
+```text
+Apply Gain Filter
+Apply Volume Filter
+Skip EMA Filter
+Return Matching Stocks
+```
+
+---
+
+## Weekly Gainers
+
+Given:
+
+```http
+GET /api/v1/scanner/weekly-gainers
+```
+
+System should:
+
+```text
+Apply Gain Filter
+Apply Volume Filter
+Apply EMA Filter
+Return Matching Stocks
+```
+
+---
+
+# Out Of Scope
+
+Not part of this phase:
+
+```text
+EMA21 Retest Scanner
+
+Support Detection
+
+Resistance Detection
+
+Volume Breakout Detection
+
+RSI
+
+ATR
+
+Scoring Engine
+
+Scheduler
+```
+
+These will be implemented in future phases.

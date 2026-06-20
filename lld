@@ -1,0 +1,548 @@
+# NSE Bhavcopy Ingestion - Low Level Design (LLD)
+
+## Objective
+
+Build a Spring Boot module that:
+
+1. Calls NSE All Reports endpoint
+2. Finds latest "CM-UDiFF Common Bhavcopy Final"
+3. Downloads ZIP file
+4. Extracts CSV
+5. Parses required columns
+6. Stores data into PostgreSQL
+7. Prevents duplicate imports
+
+This phase only focuses on market data ingestion.
+
+No EMA.
+No scanner.
+No gainers.
+No support/resistance.
+
+---
+
+# Existing Project Constraints
+
+Reuse existing infrastructure:
+
+* RestClientConfig
+* Spring Boot application
+* Existing package structure
+* Existing logging approach
+
+Do NOT create a new HTTP framework.
+
+Use existing Spring RestClient bean.
+
+---
+
+# Database Schema
+
+## Table: stocks
+
+Purpose:
+Store unique NSE symbols.
+
+```sql
+CREATE TABLE stocks (
+    symbol VARCHAR(30) PRIMARY KEY,
+    active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+---
+
+## Table: price_history
+
+Purpose:
+Store daily OHLCV data.
+
+```sql
+CREATE TABLE price_history (
+    id BIGSERIAL PRIMARY KEY,
+
+    symbol VARCHAR(30) NOT NULL,
+
+    trade_date DATE NOT NULL,
+
+    open_price NUMERIC(12,2),
+    high_price NUMERIC(12,2),
+    low_price NUMERIC(12,2),
+    close_price NUMERIC(12,2),
+
+    volume BIGINT,
+
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT uk_symbol_date
+    UNIQUE(symbol, trade_date)
+);
+```
+
+---
+
+# Package Structure
+
+```text
+com.piyush.stockanalyzer
+
+├── ingestion
+│   ├── client
+│   ├── controller
+│   ├── downloader
+│   ├── parser
+│   ├── service
+│   ├── model
+│   └── exception
+│
+├── entity
+│
+├── repository
+│
+└── config
+```
+
+---
+
+# Entity Layer
+
+## PriceHistoryEntity
+
+Table Mapping:
+price_history
+
+Fields:
+
+```java
+Long id
+
+String symbol
+
+LocalDate tradeDate
+
+BigDecimal openPrice
+BigDecimal highPrice
+BigDecimal lowPrice
+BigDecimal closePrice
+
+Long volume
+
+LocalDateTime createdAt
+```
+
+Annotations:
+
+```java
+@Entity
+@Table(
+    name = "price_history",
+    uniqueConstraints = {
+        @UniqueConstraint(
+            name = "uk_symbol_date",
+            columnNames = {
+                "symbol",
+                "trade_date"
+            }
+        )
+    }
+)
+```
+
+---
+
+## StockEntity
+
+Table Mapping:
+stocks
+
+Fields:
+
+```java
+String symbol
+
+Boolean active
+
+LocalDateTime createdAt
+```
+
+---
+
+# Repository Layer
+
+## PriceHistoryRepository
+
+```java
+@Repository
+public interface PriceHistoryRepository
+        extends JpaRepository<
+                PriceHistoryEntity,
+                Long> {
+}
+```
+
+---
+
+## StockRepository
+
+```java
+@Repository
+public interface StockRepository
+        extends JpaRepository<
+                StockEntity,
+                String> {
+}
+```
+
+---
+
+# DTOs
+
+## BhavcopyRow
+
+Represents one CSV row.
+
+```java
+public record BhavcopyRow(
+
+        String symbol,
+
+        LocalDate tradeDate,
+
+        BigDecimal open,
+
+        BigDecimal high,
+
+        BigDecimal low,
+
+        BigDecimal close,
+
+        Long volume
+) {
+}
+```
+
+---
+
+## ImportResult
+
+```java
+public record ImportResult(
+
+        String status,
+
+        Integer rowsImported,
+
+        Integer rowsSkipped
+) {
+}
+```
+
+---
+
+# Client Layer
+
+## NseReportClient
+
+Responsibility:
+
+Fetch NSE All Reports response.
+
+Interface:
+
+```java
+public interface NseReportClient {
+
+    String fetchReports();
+}
+```
+
+Implementation:
+
+Use existing RestClient bean.
+
+---
+
+# Downloader Layer
+
+## BhavcopyDownloader
+
+Responsibility:
+
+Download Bhavcopy ZIP file.
+
+Interface:
+
+```java
+public interface BhavcopyDownloader {
+
+    Path download(
+            String downloadUrl
+    );
+}
+```
+
+Store files in:
+
+```text
+temp/
+```
+
+---
+
+# ZIP Extraction
+
+## ZipExtractor
+
+Responsibility:
+
+Extract downloaded ZIP.
+
+Interface:
+
+```java
+public interface ZipExtractor {
+
+    Path extract(
+            Path zipFile
+    );
+}
+```
+
+Returns:
+
+```text
+Extracted CSV Path
+```
+
+---
+
+# Parser Layer
+
+## BhavcopyParser
+
+Responsibility:
+
+Parse CSV and convert to BhavcopyRow.
+
+Interface:
+
+```java
+public interface BhavcopyParser {
+
+    List<BhavcopyRow> parse(
+            Path csvFile
+    );
+}
+```
+
+Required Columns:
+
+```text
+TckrSymb
+TradDt
+OpnPric
+HghPric
+LwPric
+ClsPric
+TtlTradgVol
+```
+
+Ignore all other columns.
+
+---
+
+# Service Layer
+
+## BhavcopyImportService
+
+Responsibility:
+
+Orchestrate complete import flow.
+
+Interface:
+
+```java
+public interface BhavcopyImportService {
+
+    ImportResult importLatestBhavcopy();
+}
+```
+
+Flow:
+
+1. Fetch NSE report metadata
+2. Find latest Bhavcopy URL
+3. Download ZIP
+4. Extract CSV
+5. Parse CSV
+6. Save stocks
+7. Save price history
+8. Return import summary
+
+---
+
+# Persistence Logic
+
+## Save Symbols
+
+For each row:
+
+```java
+INSERT INTO stocks(symbol)
+ON CONFLICT DO NOTHING
+```
+
+Avoid duplicate symbols.
+
+---
+
+## Save Price History
+
+Create entities from BhavcopyRow.
+
+Use:
+
+```java
+saveAll(...)
+```
+
+or
+
+```java
+JdbcTemplate.batchUpdate(...)
+```
+
+Preferred:
+JdbcTemplate batch insert.
+
+Reason:
+Bhavcopy contains ~3400 rows/day.
+
+---
+
+# Duplicate Handling
+
+Database already enforces:
+
+```sql
+UNIQUE(symbol, trade_date)
+```
+
+Import logic should:
+
+* Skip duplicate records
+* Continue processing remaining rows
+* Log duplicate count
+
+---
+
+# REST API
+
+## ImportController
+
+Base Path:
+
+```text
+/api/v1/import
+```
+
+Endpoint:
+
+```http
+POST /api/v1/import/bhavcopy
+```
+
+Response:
+
+```json
+{
+  "status": "SUCCESS",
+  "rowsImported": 3420,
+  "rowsSkipped": 0
+}
+```
+
+---
+
+# Logging
+
+Log:
+
+```text
+Import Started
+
+Bhavcopy URL Found
+
+Download Completed
+
+ZIP Extracted
+
+Rows Parsed
+
+Rows Imported
+
+Import Completed
+```
+
+Log failures with stacktrace.
+
+---
+
+# Error Handling
+
+Create custom exceptions:
+
+```java
+BhavcopyDownloadException
+
+BhavcopyParseException
+
+BhavcopyImportException
+```
+
+Return:
+
+```http
+500 Internal Server Error
+```
+
+for unrecoverable failures.
+
+---
+
+# Non Functional Requirements
+
+* Use existing RestClient
+* Java 21 compatible
+* Spring Boot 3 compatible
+* PostgreSQL compatible
+* No scheduler in this phase
+* No Flyway changes required if tables already exist
+* No business logic (EMA, gainers, scanner)
+* No Yahoo integration
+* No UI
+
+---
+
+# Acceptance Criteria
+
+Given:
+
+POST /api/v1/import/bhavcopy
+
+System should:
+
+1. Download latest NSE Bhavcopy
+2. Parse CSV
+3. Insert rows into price_history
+4. Insert symbols into stocks
+5. Prevent duplicates
+6. Return import summary
+
+Expected volume:
+
+~3400 rows per trading day
+
+```
+```

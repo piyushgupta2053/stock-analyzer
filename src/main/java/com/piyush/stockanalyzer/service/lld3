@@ -1,0 +1,514 @@
+# Stock Analyzer - Phase 2 LLD
+
+## Daily Gainers & Weekly Gainers Scanner
+
+### Objective
+
+Build a scanner module that identifies stocks that have gained more than a configurable percentage over:
+
+1. Previous trading session (Daily Gainers)
+2. Previous 5 trading sessions (Weekly Gainers)
+
+The scanner should use data already available in `price_history`.
+
+No external APIs should be called.
+
+---
+
+# Existing Database
+
+## price_history
+
+```sql
+CREATE TABLE price_history (
+    id BIGSERIAL PRIMARY KEY,
+
+    symbol VARCHAR(30) NOT NULL,
+
+    trade_date DATE NOT NULL,
+
+    open_price NUMERIC(12,2),
+    high_price NUMERIC(12,2),
+    low_price NUMERIC(12,2),
+    close_price NUMERIC(12,2),
+
+    volume BIGINT,
+
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT uk_symbol_date
+    UNIQUE(symbol, trade_date)
+);
+```
+
+---
+
+# Database Optimization
+
+Create index:
+
+```sql
+CREATE INDEX idx_price_history_symbol_date
+ON price_history(symbol, trade_date DESC);
+```
+
+Purpose:
+
+* Latest candle lookup
+* Previous candle lookup
+* Weekly candle lookup
+* Future EMA calculations
+
+---
+
+# Configuration
+
+## application.properties
+
+```properties
+scanner.daily-gainer-threshold=8
+
+scanner.weekly-gainer-threshold=8
+```
+
+Values represent percentage gain.
+
+Example:
+
+```properties
+scanner.daily-gainer-threshold=5
+scanner.weekly-gainer-threshold=10
+```
+
+---
+
+# Package Structure
+
+```text
+com.piyush.stockanalyzer
+
+├── scanner
+│   ├── controller
+│   ├── service
+│   ├── repository
+│   ├── model
+│   └── config
+```
+
+---
+
+# Configuration Properties
+
+## ScannerProperties
+
+```java
+@ConfigurationProperties(prefix = "scanner")
+public record ScannerProperties(
+
+        BigDecimal dailyGainerThreshold,
+
+        BigDecimal weeklyGainerThreshold
+
+) {
+}
+```
+
+---
+
+# DTOs
+
+## GainerDto
+
+```java
+public record GainerDto(
+
+        String symbol,
+
+        BigDecimal currentClose,
+
+        BigDecimal referenceClose,
+
+        BigDecimal gainPercent
+
+) {
+}
+```
+
+---
+
+# Controller Layer
+
+## GainerScannerController
+
+Base Path:
+
+```text
+/api/v1/scanner
+```
+
+Endpoints:
+
+```http
+GET /api/v1/scanner/daily-gainers
+```
+
+```http
+GET /api/v1/scanner/weekly-gainers
+```
+
+Optional threshold override:
+
+```http
+GET /api/v1/scanner/daily-gainers?threshold=10
+```
+
+```http
+GET /api/v1/scanner/weekly-gainers?threshold=12
+```
+
+Behavior:
+
+* If threshold is not supplied:
+
+  * use application.properties value
+* If threshold is supplied:
+
+  * override configured value
+
+Validation:
+
+* threshold must be greater than 0
+* otherwise return HTTP 400
+
+---
+
+# Service Layer
+
+## GainerScannerService
+
+```java
+public interface GainerScannerService {
+
+    List<GainerDto> getDailyGainers(
+            BigDecimal threshold
+    );
+
+    List<GainerDto> getWeeklyGainers(
+            BigDecimal threshold
+    );
+}
+```
+
+---
+
+## GainerScannerServiceImpl
+
+Responsibilities:
+
+1. Resolve threshold
+2. Execute repository query
+3. Convert projection to DTO
+4. Sort by gain percentage descending
+5. Return response
+
+---
+
+# Repository Layer
+
+## GainerScannerRepository
+
+Use native SQL.
+
+Do not load all records into memory.
+
+All calculations must happen inside PostgreSQL.
+
+---
+
+# Daily Gainer Logic
+
+Definition:
+
+```text
+Daily Gain % =
+(
+Current Close
+-
+Previous Trading Day Close
+)
+/
+Previous Trading Day Close
+*
+100
+```
+
+Example:
+
+```text
+Previous Close = 100
+
+Current Close = 108
+
+Gain = 8%
+```
+
+Stock qualifies when:
+
+```text
+Gain % >= configured threshold
+```
+
+---
+
+# Daily Gainer Query Requirements
+
+For every symbol:
+
+Find:
+
+```text
+Latest Candle
+```
+
+and
+
+```text
+Previous Candle
+```
+
+Use:
+
+```sql
+ROW_NUMBER()
+OVER (
+    PARTITION BY symbol
+    ORDER BY trade_date DESC
+)
+```
+
+Retrieve:
+
+```text
+rn = 1 → current candle
+
+rn = 2 → previous candle
+```
+
+Calculate gain percentage.
+
+Filter using threshold.
+
+Sort descending by gain percentage.
+
+---
+
+# Weekly Gainer Logic
+
+Definition:
+
+```text
+Weekly Gain % =
+(
+Current Close
+-
+Close 5 Trading Sessions Ago
+)
+/
+Close 5 Trading Sessions Ago
+*
+100
+```
+
+Example:
+
+```text
+5 Sessions Ago = 100
+
+Current Close = 112
+
+Gain = 12%
+```
+
+Stock qualifies when:
+
+```text
+Gain % >= configured threshold
+```
+
+---
+
+# Weekly Gainer Query Requirements
+
+For every symbol:
+
+Find:
+
+```text
+Latest Candle
+```
+
+and
+
+```text
+5 Trading Sessions Ago
+```
+
+Using:
+
+```sql
+ROW_NUMBER()
+OVER (
+    PARTITION BY symbol
+    ORDER BY trade_date DESC
+)
+```
+
+Retrieve:
+
+```text
+rn = 1 → current candle
+
+rn = 6 → candle from 5 sessions ago
+```
+
+Calculate gain percentage.
+
+Filter using threshold.
+
+Sort descending by gain percentage.
+
+---
+
+# Projection
+
+## GainerProjection
+
+```java
+public interface GainerProjection {
+
+    String getSymbol();
+
+    BigDecimal getCurrentClose();
+
+    BigDecimal getReferenceClose();
+
+    BigDecimal getGainPercent();
+}
+```
+
+---
+
+# API Responses
+
+## Daily Gainers
+
+```json
+[
+  {
+    "symbol": "RELIANCE",
+    "currentClose": 1560.50,
+    "referenceClose": 1440.00,
+    "gainPercent": 8.37
+  }
+]
+```
+
+---
+
+## Weekly Gainers
+
+```json
+[
+  {
+    "symbol": "TCS",
+    "currentClose": 4250.00,
+    "referenceClose": 3920.00,
+    "gainPercent": 8.42
+  }
+]
+```
+
+---
+
+# Logging
+
+Daily Scan:
+
+```text
+Daily Gainers Scan Started
+
+Threshold Used
+
+Rows Returned
+
+Daily Gainers Scan Completed
+```
+
+Weekly Scan:
+
+```text
+Weekly Gainers Scan Started
+
+Threshold Used
+
+Rows Returned
+
+Weekly Gainers Scan Completed
+```
+
+---
+
+# Acceptance Criteria
+
+## Daily Gainers
+
+Given:
+
+```http
+GET /api/v1/scanner/daily-gainers
+```
+
+System should:
+
+1. Identify latest candle for every symbol
+2. Identify previous trading candle
+3. Calculate gain percentage
+4. Filter using configured threshold
+5. Return matching stocks
+6. Sort descending by gain percentage
+
+---
+
+## Weekly Gainers
+
+Given:
+
+```http
+GET /api/v1/scanner/weekly-gainers
+```
+
+System should:
+
+1. Identify latest candle for every symbol
+2. Identify candle from 5 trading sessions ago
+3. Calculate gain percentage
+4. Filter using configured threshold
+5. Return matching stocks
+6. Sort descending by gain percentage
+
+---
+
+# Out Of Scope
+
+Not part of this phase:
+
+* EMA9 calculation
+* EMA21 calculation
+* EMA pullback scanner
+* Support/Resistance
+* Trend scoring
+* Yahoo Finance integration
+* NSE integration
+* Scheduler
+
+These features will be implemented in later phases.

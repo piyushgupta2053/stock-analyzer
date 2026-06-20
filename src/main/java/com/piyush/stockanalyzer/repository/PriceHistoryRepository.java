@@ -1,0 +1,16 @@
+package com.piyush.stockanalyzer.repository;
+
+import com.piyush.stockanalyzer.entity.PriceHistoryEntity;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+
+import java.util.List;
+
+@Repository
+public interface PriceHistoryRepository
+        extends JpaRepository<PriceHistoryEntity, Long> {
+
+    List<PriceHistoryEntity> findTop50BySymbolOrderByTradeDateDesc(
+            String symbol
+    );
+}

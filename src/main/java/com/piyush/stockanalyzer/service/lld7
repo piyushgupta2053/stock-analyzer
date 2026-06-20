@@ -1,0 +1,564 @@
+# Stock Analyzer - LLD Phase 6
+
+# Monthly Gainers Scanner
+
+## Objective
+
+Introduce a new scanner endpoint:
+
+```http
+GET /api/v1/scanner/monthly-gainers
+```
+
+The scanner should behave exactly like existing:
+
+* Daily Gainers Scanner
+* Weekly Gainers Scanner
+
+but use a **20 trading session lookback period**.
+
+The scanner must support:
+
+* Gain Threshold Filter
+* Volume Filter
+* EMA Filter (EMA Fast > EMA Slow)
+* EMA Distance Scanner integration
+
+No database schema changes are required.
+
+---
+
+# Business Requirement
+
+Current scanners:
+
+### Daily
+
+```text
+Current Close
+vs
+Previous Trading Day Close
+```
+
+### Weekly
+
+```text
+Current Close
+vs
+5 Trading Sessions Ago Close
+```
+
+### Monthly (New)
+
+```text
+Current Close
+vs
+20 Trading Sessions Ago Close
+```
+
+---
+
+# Lookback Logic
+
+Current implementation uses:
+
+| Scanner | Reference Candle |
+| ------- | ---------------- |
+| Daily   | rn = 2           |
+| Weekly  | rn = 6           |
+| Monthly | rn = 21          |
+
+Explanation:
+
+```text
+rn = 1   latest candle
+
+rn = 21
+means
+
+20 trading sessions before latest candle
+```
+
+---
+
+# Configuration Changes
+
+## application.properties
+
+Add:
+
+```properties
+scanner.monthly-gainer-threshold=15
+```
+
+Example:
+
+```properties
+scanner.daily-gainer-threshold=8
+scanner.weekly-gainer-threshold=8
+scanner.monthly-gainer-threshold=15
+```
+
+---
+
+# ScannerProperties
+
+Add:
+
+```java
+BigDecimal monthlyGainerThreshold();
+```
+
+Example:
+
+```java
+@ConfigurationProperties(prefix = "scanner")
+public record ScannerProperties(
+
+        BigDecimal dailyGainerThreshold,
+
+        BigDecimal weeklyGainerThreshold,
+
+        BigDecimal monthlyGainerThreshold,
+
+        Long minVolume,
+
+        Integer emaFastPeriod,
+
+        Integer emaSlowPeriod,
+
+        Boolean enableGainFilter,
+
+        Boolean enableVolumeFilter,
+
+        Boolean enableEmaFilter
+) {}
+```
+
+---
+
+# Repository Layer
+
+## Add Method
+
+```java
+List<GainerProjection> findMonthlyGainers(
+        BigDecimal threshold,
+        Long minVolume,
+        Boolean enableGainFilter,
+        Boolean enableVolumeFilter
+);
+```
+
+---
+
+# SQL Query
+
+Reuse Weekly Gainers query.
+
+Only change:
+
+```sql
+reference_candle.rn = 21
+```
+
+Everything else remains identical.
+
+---
+
+# Gain Formula
+
+```text
+(
+ currentClose
+ -
+ referenceClose
+)
+/
+referenceClose
+*
+100
+```
+
+---
+
+# Service Layer
+
+## Add Method
+
+```java
+List<GainerDto> getMonthlyGainers(
+        BigDecimal threshold,
+        Boolean volumeFilter,
+        Boolean emaFilter
+);
+```
+
+---
+
+# Threshold Resolution
+
+When threshold is null:
+
+```java
+threshold =
+scannerProperties.monthlyGainerThreshold();
+```
+
+---
+
+# Processing Flow
+
+```text
+Repository Query
+        ↓
+Monthly Candidates
+        ↓
+EMA Calculation
+        ↓
+EMA Filter
+        ↓
+DTO Mapping
+        ↓
+Response
+```
+
+---
+
+# EMA Filter
+
+Reuse existing implementation.
+
+Current logic remains:
+
+```text
+EMA Fast > EMA Slow
+```
+
+Example:
+
+```text
+EMA9 > EMA21
+```
+
+No code changes required.
+
+Reuse:
+
+```java
+toDto(...)
+```
+
+and
+
+```java
+IndicatorService
+```
+
+---
+
+# Controller Layer
+
+## New Endpoint
+
+```http
+GET /api/v1/scanner/monthly-gainers
+```
+
+---
+
+## Controller Method
+
+```java
+@GetMapping("/monthly-gainers")
+public List<GainerDto> getMonthlyGainers(
+        @RequestParam(required = false)
+        BigDecimal threshold,
+
+        @RequestParam(required = false)
+        Boolean volumeFilter,
+
+        @RequestParam(required = false)
+        Boolean emaFilter
+)
+```
+
+---
+
+# Supported Requests
+
+## Default
+
+```http
+GET /api/v1/scanner/monthly-gainers
+```
+
+Uses configured threshold.
+
+---
+
+## Custom Threshold
+
+```http
+GET /api/v1/scanner/monthly-gainers?threshold=20
+```
+
+---
+
+## EMA Filter
+
+```http
+GET /api/v1/scanner/monthly-gainers?emaFilter=true
+```
+
+---
+
+## Volume Filter
+
+```http
+GET /api/v1/scanner/monthly-gainers?volumeFilter=true
+```
+
+---
+
+# DTO Reuse
+
+Reuse existing DTO:
+
+```java
+GainerDto
+```
+
+No changes required.
+
+Current structure:
+
+```java
+public record GainerDto(
+
+        String symbol,
+
+        BigDecimal currentClose,
+
+        BigDecimal referenceClose,
+
+        BigDecimal gainPercent,
+
+        Long volume,
+
+        BigDecimal emaFast,
+
+        BigDecimal emaSlow
+
+) {}
+```
+
+---
+
+# Sample Response
+
+```json
+[
+  {
+    "symbol": "RELIANCE",
+    "currentClose": 1600.50,
+    "referenceClose": 1320.25,
+    "gainPercent": 21.22,
+    "volume": 4200000,
+    "emaFast": 1578.30,
+    "emaSlow": 1504.70
+  }
+]
+```
+
+---
+
+# EMA Distance Scanner Integration
+
+Current enum:
+
+```java
+public enum ScannerSource {
+    DAILY,
+    WEEKLY
+}
+```
+
+Update:
+
+```java
+public enum ScannerSource {
+    DAILY,
+    WEEKLY,
+    MONTHLY
+}
+```
+
+---
+
+# EMA Distance Service
+
+Add support:
+
+```java
+case MONTHLY ->
+    gainerScannerService.getMonthlyGainers(...);
+```
+
+---
+
+# Supported API
+
+```http
+GET /api/v1/scanner/ema-distance?source=MONTHLY
+```
+
+Flow:
+
+```text
+Monthly Gainers
+        ↓
+EMA Distance Filter
+        ↓
+Response
+```
+
+---
+
+# Validation Rules
+
+Discard stock when:
+
+```text
+EMA Fast == null
+```
+
+or
+
+```text
+EMA Slow == null
+```
+
+or
+
+```text
+EMA Fast <= EMA Slow
+```
+
+when EMA filtering is enabled.
+
+---
+
+# Acceptance Criteria
+
+## Scenario 1
+
+Request:
+
+```http
+GET /api/v1/scanner/monthly-gainers
+```
+
+Expected:
+
+```text
+Stocks that gained more than
+configured monthly threshold
+over last 20 trading sessions.
+```
+
+---
+
+## Scenario 2
+
+Request:
+
+```http
+GET /api/v1/scanner/monthly-gainers?emaFilter=true
+```
+
+Expected:
+
+```text
+Only bullish stocks
+where EMA Fast > EMA Slow.
+```
+
+---
+
+## Scenario 3
+
+Request:
+
+```http
+GET /api/v1/scanner/monthly-gainers?volumeFilter=true
+```
+
+Expected:
+
+```text
+Only stocks satisfying
+configured minimum volume.
+```
+
+---
+
+## Scenario 4
+
+Request:
+
+```http
+GET /api/v1/scanner/ema-distance?source=MONTHLY
+```
+
+Expected:
+
+```text
+Monthly gainers passed through
+EMA Distance filtering.
+```
+
+---
+
+# Non-Functional Requirements
+
+* No database schema changes
+* Reuse existing projection classes
+* Reuse existing DTOs
+* Reuse existing EMA calculation logic
+* Reuse existing service patterns
+* Maintain consistency with Daily and Weekly scanners
+
+---
+
+# Out Of Scope
+
+Not part of this phase:
+
+* Quarterly Scanner
+* Yearly Scanner
+* Breakout Scanner
+* Backtesting Engine
+* Indicator Persistence Table
+* Scheduler Automation
+* Support/Resistance Detection
+
+---
+
+# Expected Outcome
+
+Platform supports:
+
+```text
+Daily Gainers
+Weekly Gainers
+Monthly Gainers
+
++
+EMA Trend Filter
+
++
+EMA Distance Scanner
+```
+
+using a single consistent architecture and configuration model.

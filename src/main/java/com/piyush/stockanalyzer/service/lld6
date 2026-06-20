@@ -1,0 +1,464 @@
+# Stock Analyzer - LLD Phase 5
+
+## EMA Distance Scanner
+
+### Objective
+
+Create a new scanner endpoint that identifies stocks that:
+
+* Already passed Daily Gainers or Weekly Gainers scan
+* Passed Volume filter
+* Passed EMA Trend filter (EMA Fast > EMA Slow)
+* Are currently trading close to EMA Fast and EMA Slow
+
+This scanner should reuse existing scanner infrastructure and avoid additional database-heavy scans.
+
+---
+
+# Existing System
+
+Current scanners:
+
+```text
+Daily Gainers
+    ↓
+Gain Threshold
+    ↓
+Volume Filter
+    ↓
+EMA9 > EMA21
+```
+
+```text
+Weekly Gainers
+    ↓
+Gain Threshold
+    ↓
+Volume Filter
+    ↓
+EMA9 > EMA21
+```
+
+Current response:
+
+```json
+{
+  "symbol": "HYBRIDFIN",
+  "currentClose": 25.69,
+  "referenceClose": 16.27,
+  "gainPercent": 57.90,
+  "volume": 1434518,
+  "emaFast": 19.61,
+  "emaSlow": 18.54
+}
+```
+
+---
+
+# New Scanner
+
+Add new endpoint:
+
+```http
+GET /api/v1/scanner/ema-distance
+```
+
+Purpose:
+
+```text
+Find stocks already identified by
+Daily/Weekly Gainer scanners
+
+AND
+
+Currently trading close to EMA Fast
+and EMA Slow.
+```
+
+---
+
+# Configuration Changes
+
+Add:
+
+```properties
+scanner.max-distance-from-ema-fast=5
+scanner.max-distance-from-ema-slow=10
+```
+
+Meaning:
+
+```text
+Distance from EMA Fast <= 5%
+
+AND
+
+Distance from EMA Slow <= 10%
+```
+
+Both values must be configurable.
+
+---
+
+# Scanner Source
+
+Add enum:
+
+```java
+public enum ScannerSource {
+    DAILY,
+    WEEKLY
+}
+```
+
+---
+
+# API Contract
+
+```http
+GET /api/v1/scanner/ema-distance?source=WEEKLY
+```
+
+```http
+GET /api/v1/scanner/ema-distance?source=DAILY
+```
+
+Default:
+
+```text
+WEEKLY
+```
+
+if source parameter is not supplied.
+
+---
+
+# Controller
+
+Create:
+
+```java
+@GetMapping("/ema-distance")
+public List<EmaDistanceDto> getEmaDistanceCandidates(
+        @RequestParam(required = false)
+        ScannerSource source
+)
+```
+
+Default source:
+
+```java
+source == null
+    ? ScannerSource.WEEKLY
+    : source;
+```
+
+---
+
+# Service Flow
+
+Do NOT query price_history directly.
+
+Reuse existing scanners.
+
+Flow:
+
+```text
+Request
+    ↓
+Daily/Weekly Scanner
+    ↓
+Candidate Stocks
+    ↓
+EMA Distance Calculation
+    ↓
+Distance Filtering
+    ↓
+Response
+```
+
+---
+
+# Daily Source
+
+Call:
+
+```java
+gainerScannerService.getDailyGainers(...)
+```
+
+---
+
+# Weekly Source
+
+Call:
+
+```java
+gainerScannerService.getWeeklyGainers(...)
+```
+
+---
+
+# Distance Calculation
+
+For every returned stock:
+
+```java
+distanceFromEmaFast =
+abs(
+    currentClose - emaFast
+)
+/
+emaFast
+*
+100
+```
+
+```java
+distanceFromEmaSlow =
+abs(
+    currentClose - emaSlow
+)
+/
+emaSlow
+*
+100
+```
+
+Round to 2 decimal places.
+
+---
+
+# Filter Logic
+
+Keep stock only if:
+
+```java
+distanceFromEmaFast
+<=
+maxDistanceFromEmaFast
+```
+
+AND
+
+```java
+distanceFromEmaSlow
+<=
+maxDistanceFromEmaSlow
+```
+
+Otherwise discard.
+
+---
+
+# Example
+
+Input:
+
+```json
+{
+  "symbol": "HYBRIDFIN",
+  "currentClose": 25.69,
+  "emaFast": 19.61,
+  "emaSlow": 18.54
+}
+```
+
+Distance Fast:
+
+```text
+31.00%
+```
+
+Distance Slow:
+
+```text
+38.56%
+```
+
+Result:
+
+```text
+Rejected
+```
+
+because both exceed configured limits.
+
+---
+
+# DTO
+
+Create:
+
+```java
+public record EmaDistanceDto(
+
+        String symbol,
+
+        BigDecimal currentClose,
+
+        BigDecimal referenceClose,
+
+        BigDecimal gainPercent,
+
+        BigDecimal emaFast,
+
+        BigDecimal emaSlow,
+
+        BigDecimal distanceFromEmaFast,
+
+        BigDecimal distanceFromEmaSlow
+
+) {}
+```
+
+---
+
+# Response Example
+
+```json
+[
+  {
+    "symbol": "ABC",
+
+    "currentClose": 100.50,
+
+    "referenceClose": 92.30,
+
+    "gainPercent": 8.88,
+
+    "emaFast": 99.20,
+
+    "emaSlow": 95.40,
+
+    "distanceFromEmaFast": 1.31,
+
+    "distanceFromEmaSlow": 5.35
+  }
+]
+```
+
+---
+
+# Validation
+
+If:
+
+```text
+EMA Fast == null
+```
+
+or
+
+```text
+EMA Slow == null
+```
+
+discard stock.
+
+---
+
+# Performance Requirements
+
+Must NOT:
+
+```text
+Re-query all stocks
+Re-run SQL scanner
+Scan price_history again
+```
+
+Must:
+
+```text
+Reuse existing scanner output
+Perform only in-memory filtering
+```
+
+---
+
+# Acceptance Criteria
+
+Scenario 1
+
+```http
+GET /api/v1/scanner/ema-distance
+```
+
+Returns:
+
+```text
+Weekly gainer candidates
+close to configured EMAs
+```
+
+---
+
+Scenario 2
+
+```http
+GET /api/v1/scanner/ema-distance?source=DAILY
+```
+
+Returns:
+
+```text
+Daily gainer candidates
+close to configured EMAs
+```
+
+---
+
+Scenario 3
+
+Stock:
+
+```text
+Distance Fast = 2%
+Distance Slow = 8%
+```
+
+Configuration:
+
+```properties
+scanner.max-distance-from-ema-fast=5
+scanner.max-distance-from-ema-slow=10
+```
+
+Result:
+
+```text
+Included
+```
+
+---
+
+Scenario 4
+
+Stock:
+
+```text
+Distance Fast = 31%
+Distance Slow = 38%
+```
+
+Result:
+
+```text
+Excluded
+```
+
+---
+
+# Out Of Scope
+
+Not included in this phase:
+
+```text
+Scheduler
+Indicator table
+Historical EMA persistence
+Breakout scanner
+Support/resistance scanner
+Pattern recognition
+```
